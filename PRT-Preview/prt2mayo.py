@@ -357,17 +357,41 @@ def ensure_grouped(step_path):
     if not os.path.isfile(OCP_PY):
         log("找不到 OCP python: " + OCP_PY)
         return None
+    # 与语义分组一样先写临时文件。直接写正式缓存时，进程被杀会留下
+    # 大于 1KB 的半成品，下一次被 _fresh 当成有效结果。
+    tmp_out = out + f".partial_{os.getpid()}.stp"
+    try:
+        if os.path.exists(tmp_out):
+            os.remove(tmp_out)
+    except OSError:
+        pass
     log(f"自动分组开始: {step_path} -> {out}")
     try:
-        p = subprocess.run([OCP_PY, GROUPER, step_path, out],
+        p = subprocess.run([OCP_PY, GROUPER, step_path, tmp_out],
                            capture_output=True, timeout=1800,
                            creationflags=_NO_WINDOW)
         so = (p.stdout or b"").decode("utf-8", errors="replace")
         log("分组器: " + so[-300:].replace("\n", " | "))
-        ok = os.path.exists(out) and os.path.getsize(out) > 1024
+        ok = (p.returncode == 0 and os.path.exists(tmp_out)
+              and os.path.getsize(tmp_out) > 1024)
+        if ok:
+            try:
+                os.replace(tmp_out, out)
+            except OSError:
+                ok = False
+        if not ok and os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
         log(f"分组完成 ok={ok}")
         return out if ok else None
     except Exception:
+        try:
+            if os.path.exists(tmp_out):
+                os.remove(tmp_out)
+        except OSError:
+            pass
         log("分组异常:\n" + traceback.format_exc())
         return None
 

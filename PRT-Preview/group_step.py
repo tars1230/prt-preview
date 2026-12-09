@@ -14,8 +14,6 @@ from OCP.TCollection import TCollection_ExtendedString
 from OCP.TDataStd import TDataStd_Name
 from OCP.XCAFDoc import XCAFDoc_DocumentTool
 from OCP.collections import Sequence_TDF_Label
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopAbs import TopAbs_ShapeEnum
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.TopoDS import TopoDS_Compound
@@ -120,16 +118,13 @@ def main():
         print("没有自由形状")
         return 1
 
-    # 多 free-shape STEP 不能只取第一个，否则会静默漏掉独立产品。
-    solids = []
-    for root_shape in roots:
-        ex = TopExp_Explorer(root_shape, TopAbs_ShapeEnum.TopAbs_SOLID)
-        while ex.More():
-            solids.append(ex.Current())
-            ex.Next()
-    print(f"free_shapes: {len(roots)}, solids: {len(solids)}")
+    # 与语义分组同一套收集：多 free-shape、以及实体旁边的独立壳体都不能丢。
+    from semantic_group import collect_entities
+    entities, representation = collect_entities(roots)
+    solids = [shape for shape, _kind in entities]
+    print(f"free_shapes: {len(roots)}, entities: {len(solids)} ({representation})")
     if len(solids) < 8:
-        print("实体太少，无需分组")
+        print("几何对象太少，无需分组")
         return 0
 
     bbs = [bbox(s) for s in solids]

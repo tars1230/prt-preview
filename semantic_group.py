@@ -88,6 +88,70 @@ def _free_shapes(st):
             if not st.GetShape_s(labels.Value(i)).IsNull()]
 
 
+def _explore(shape, kind):
+    out = []
+    ex = TopExp_Explorer(shape, kind)
+    while ex.More():
+        out.append(ex.Current())
+        ex.Next()
+    return out
+
+
+def _is_new(shape, existing):
+    """必须用 IsSame。TShape 的 Python hash / id 不稳定，会把同一个壳收成两件。"""
+    for prev in existing:
+        if shape.IsSame(prev):
+            return False
+    return True
+
+
+def _dedupe(shapes):
+    out = []
+    for shape in shapes:
+        if _is_new(shape, out):
+            out.append(shape)
+    return out
+
+
+def _without(candidates, owned):
+    out = []
+    for shape in candidates:
+        if _is_new(shape, owned) and _is_new(shape, out):
+            out.append(shape)
+    return out
+
+
+def collect_entities(roots):
+    """收集可分组几何，并保留实体旁边的独立壳体/曲面。
+
+    只取 SOLID 会把钣金件、展开面、随实体一起导出的开放壳丢掉；
+    不做 IsSame 去重又会把实体自己的壳再收一遍，树上出现两份相同零件。
+    返回 [(shape, 'SOLID'|'SHELL'|'FACE'), ...], representation。
+    """
+    solids = _dedupe(s for root in roots for s in _explore(root, TopAbs_ShapeEnum.TopAbs_SOLID))
+    if solids:
+        owned_shells = [sh for s in solids for sh in _explore(s, TopAbs_ShapeEnum.TopAbs_SHELL)]
+        shells = _without((sh for root in roots for sh in _explore(root, TopAbs_ShapeEnum.TopAbs_SHELL)),
+                          owned_shells)
+        owned_faces = [f for shape in list(solids) + shells
+                       for f in _explore(shape, TopAbs_ShapeEnum.TopAbs_FACE)]
+        faces = _without((f for root in roots for f in _explore(root, TopAbs_ShapeEnum.TopAbs_FACE)),
+                         owned_faces)
+        entities = ([(s, "SOLID") for s in solids]
+                    + [(s, "SHELL") for s in shells]
+                    + [(s, "FACE") for s in faces])
+        kinds = {k for _, k in entities}
+        representation = kinds.pop() if len(kinds) == 1 else "MIXED"
+        return entities, representation
+    shells = _dedupe(sh for root in roots for sh in _explore(root, TopAbs_ShapeEnum.TopAbs_SHELL))
+    if shells:
+        return [(s, "SHELL") for s in shells], "SHELL"
+    faces = _dedupe(f for root in roots for f in _explore(root, TopAbs_ShapeEnum.TopAbs_FACE))
+    if faces:
+        return [(s, "FACE") for s in faces], "FACE"
+    return [], "EMPTY"
+
+
 def color_of(ct, shape):
     col = Quantity_Color()
     for typ in (XCAFDoc_ColorType.XCAFDoc_ColorSurf,
@@ -117,33 +181,10 @@ def extract(src):
         raise ValueError("STEP 中没有可读取的自由形状（文件损坏或格式不符）")
     print(f"[read] {time.time()-t0:.1f}s free_shapes={len(roots)}", flush=True)
 
-    # 不能只读取第一个 free shape：多产品 STEP、钣金展开件和外部参照
-    # 经常把多个独立产品放在同一个文件中。
-    solids = []
-    for root in roots:
-        ex = TopExp_Explorer(root, TopAbs_ShapeEnum.TopAbs_SOLID)
-        while ex.More():
-            solids.append(ex.Current())
-            ex.Next()
-
-    # 纯壳体/面模型没有 SOLID，但仍然是有效的 CAD 几何。先收集 SHELL，
-    # 让后续走低置信度的几何分组，而不是误报「0 个实体」。
-    representation = "SOLID"
-    if not solids:
-        representation = "SHELL"
-        for root in roots:
-            ex = TopExp_Explorer(root, TopAbs_ShapeEnum.TopAbs_SHELL)
-            while ex.More():
-                solids.append(ex.Current())
-                ex.Next()
-    # 某些曲面导出只有 FACE，没有 SHELL；仍保留为可查看对象。
-    if not solids:
-        representation = "FACE"
-        for root in roots:
-            ex = TopExp_Explorer(root, TopAbs_ShapeEnum.TopAbs_FACE)
-            while ex.More():
-                solids.append(ex.Current())
-                ex.Next()
+    # 实体、独立壳体、裸曲面一起收。只读 SOLID 会漏掉混在同一文件里的钣金壳。
+    entities, representation = collect_entities(roots)
+    solids = [shape for shape, _kind in entities]
+    entity_kinds = [kind for _shape, kind in entities]
 
     recs = []
     vp, sp = GProp_GProps(), GProp_GProps()
@@ -194,7 +235,7 @@ def extract(src):
                                   + r["dim"][0] * r["dim"][2]
                                   + r["dim"][1] * r["dim"][2]), 1e-30)
             r["area_density"] = min(max(r["area"] / box_area, 0.0), 20.0)
-            r["representation"] = representation
+            r["representation"] = entity_kinds[i]
     print(f"[features] {len(solids)} {representation.lower()}s, {time.time()-t0:.1f}s", flush=True)
     return solids, recs, st, ct, doc
 
@@ -214,7 +255,8 @@ def estimate_vertical_axis(recs, GD):
         h = [k for k in range(3) if k != a]
         vspan = GD[a]
         h0, h1 = GD[h[0]], GD[h[1]]
-        score = 3.0 if vspan > 1.25 * max(h0, h1) else 0.0
+        # 细长只加 1 分，不能单凭「最长轴」把卧式设备的长度当成高度。
+        score = 1.0 if vspan > 1.25 * max(h0, h1) else 0.0
         shelves = 0
         panels = 0
         for r in recs:
@@ -230,6 +272,9 @@ def estimate_vertical_axis(recs, GD):
         scores.append((score, a, shelves, panels))
     scores.sort(reverse=True)
     best = scores[0]
+    # 没有层板/立板证据时保持 Z。否则一根横轴、一条导轨都会被转成「立式」。
+    if best[2] + best[3] <= 0:
+        return 2
     # 证据不足或并列时维持历史 Z-up 行为。
     if best[0] < 3.0 or (len(scores) > 1 and best[0] - scores[1][0] < 1.0):
         return 2
@@ -274,7 +319,9 @@ def infer_product(recs):
         return "多层箱体 / 机架", GD, ev
     if flat:
         return "板类 / 薄壁结构", GD, ev
-    if W > 1.5 * H:
+    # 水平跨度取两条水平轴的较大值。只看其中一条时，
+    # 长度落在另一条轴上的卧式设备会被误判成「通用装配体」。
+    if max(W, D) > 1.5 * H:
         return "卧式箱体 / 底座", GD, ev
     return "通用装配体", GD, ev
 
@@ -375,9 +422,9 @@ def classify(recs, GD, override=None, ptype=""):
         elif mass / tot > 0.005:
             role, conf, why = "INTERNAL", 0.6, "非重复中大件"
 
-        if rep.get("representation") == "SHELL":
+        if rep.get("representation") in ("SHELL", "FACE"):
             conf *= 0.7
-            why += "（壳体几何，置信度降级）"
+            why += "（壳体/曲面几何，置信度降级）"
         for r in g:
             r["role"], r["conf"], r["why"] = role, conf, why
             r["label"] = labels[role]
@@ -529,7 +576,8 @@ def build_tree(st, solids, recs, groups, title):
                 zs[int(r["ctr"][vertical_axis] // zb)].append(r)
             for zi, g in sorted(zs.items()):
                 lab = st.AddShape(make_compound(solids, [r["i"] for r in g]), False)
-                nm = f"{cn} Z层{zi} ({len(g)}件)"
+                axis_name = "XYZ"[vertical_axis] if vertical_axis in (0, 1, 2) else "Z"
+                nm = f"{cn} {axis_name}层{zi} ({len(g)}件)"
                 dvals = [max(r["bb"][k+3] for r in g) - min(r["bb"][k] for r in g)
                          for k in range(3)]
                 uda = {
@@ -620,7 +668,8 @@ def main():
         "product_type": ptype,
         "global_dim": [float(v) for v in GD],   # 单位是 STEP 自己的单位，不假设 mm
         "vertical_axis": recs[0].get("vertical_axis", 2),
-        "representation": recs[0].get("representation", "SOLID"),
+        "representation": (kinds.pop() if len(kinds := {r.get("representation", "SOLID") for r in recs}) == 1
+                          else "MIXED"),
         "unit_agnostic": True,                  # 所有判据均为相对比例
         "roles": {k: v[0] for k, v in ROLES.items()},
         "labels_used": "cabinet" if "柜" in ptype or "方舱" in ptype else "generic",

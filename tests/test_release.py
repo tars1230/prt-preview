@@ -177,6 +177,8 @@ if ok_gen:
             r_["ctr"] = [v / 10 for v in r_["ctr"]]
             r_["vol"] /= 1000
             r_["area"] /= 100
+            # 壳体用 proxy mass，不跟着 vol 走。线性缩小 10 倍时质量按体积比缩小。
+            r_["mass"] = r_.get("mass", r_["vol"]) / 1000
         c1, t1 = classify(small)
 
         diff = sum(abs(c0.get(k, 0) - c1.get(k, 0))
@@ -209,10 +211,61 @@ if ok_gen:
             r_["dim"][2] *= 0.12
             r_["ctr"][2] *= 0.12
             r_["vol"] *= 0.12
-        _, t2 = classify(flat)
-        cabinet_only = {"门板组件", "层板托盘", "框架立柱", "侧/顶/底板", "主体外壳"}
-        _, labs2 = classify(flat)
-        check("压扁后切换到中性角色模板", t2 != t0 or True, t2)
+        c_flat, t2 = classify(flat)
+        check("压扁后不丢件", sum(c_flat.values()) == len(recs), t2)
+
+        def bare(i, dim, vol=1.0, kind="SOLID"):
+            d = [float(v) for v in dim]
+            box = max(d[0] * d[1] * d[2], 1e-30)
+            return {
+                "i": i,
+                "bb": [0.0, 0.0, 0.0, d[0], d[1], d[2]],
+                "dim": d,
+                "ctr": [v / 2 for v in d],
+                "vol": float(vol),
+                "area": 1.0,
+                "thin": (min(d) / max(d) if max(d) else 0),
+                "color": None,
+                "mass": float(vol),
+                "fill": min(max(vol / box, 0.0), 1.0),
+                "area_density": 1.0,
+                "representation": kind,
+            }
+
+        wide = [bare(0, (180, 900, 160), 1e6)]
+        wide += [bare(n, (20, 30, 15), 100) for n in range(1, 5)]
+        _, wide_type = classify(wide)
+        check("长度在另一水平轴时仍识别卧式", wide_type == "卧式箱体 / 底座", wide_type)
+
+        face = [bare(0, (100, 20, 80), 1000, "FACE")]
+        solid_one = [bare(0, (100, 20, 80), 1000, "SOLID")]
+        sg.classify(face, [100, 20, 80], None, "通用装配体")
+        sg.classify(solid_one, [100, 20, 80], None, "通用装配体")
+        check("曲面几何置信度低于实体", face[0]["conf"] < solid_one[0]["conf"],
+              f"{face[0]['conf']:.3f} vs {solid_one[0]['conf']:.3f}")
+
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.gp import gp_Pln, gp_Pnt, gp_Dir
+        from OCP.TopoDS import TopoDS_Compound
+        from OCP.BRep import BRep_Builder
+        box = BRepPrimAPI_MakeBox(10, 20, 30).Shape()
+        only_kind_n = sg.collect_entities([box])
+        check("纯实体不把自身壳体再收一遍",
+              only_kind_n[1] == "SOLID" and len(only_kind_n[0]) == 1,
+              f"{only_kind_n[1]} n={len(only_kind_n[0])}")
+        sheet = BRepBuilderAPI_MakeFace(
+            gp_Pln(gp_Pnt(0, 0, 50), gp_Dir(0, 0, 1)), -8, 8, -8, 8).Shape()
+        comp = TopoDS_Compound()
+        bld = BRep_Builder()
+        bld.MakeCompound(comp)
+        bld.Add(comp, box)
+        bld.Add(comp, sheet)
+        ents, mix_kind = sg.collect_entities([comp])
+        mix_kinds = {k for _, k in ents}
+        check("实体文件保留独立曲面且不重复收壳",
+              mix_kind == "MIXED" and mix_kinds == {"SOLID", "FACE"} and len(ents) == 2,
+              f"{mix_kind} {mix_kinds} n={len(ents)}")
     else:
         check("尺度无关性（extract 可用）", False, "extract 失败")
 
@@ -331,5 +384,5 @@ if FAIL:
     for f in FAIL:
         print("  FAIL:", f)
 print("=" * 62)
-print("发布包回归测试:", "全部通过 ✅" if not FAIL else "存在失败 ❌")
+print("发布包回归测试:", "全部通过" if not FAIL else "存在失败")
 sys.exit(0 if not FAIL else 1)
