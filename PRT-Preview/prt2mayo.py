@@ -2,12 +2,19 @@
 
 用法：
   拖放/查看         pyw.exe prt2mayo.py "<文件>.prt"              -> 转换(缓存) + 打开 Mayo
-  智能分组查看       pyw.exe prt2mayo.py "<文件>.prt" --semantic    -> 语义装配树(外壳/内部/门板…)
+  拖放/查看         pyw.exe prt2mayo.py "<文件>.stp"              -> 直接查看（无需 NX）
+  智能分组查看       pyw.exe prt2mayo.py "<文件>.stp" --semantic    -> 语义装配树（无需 NX）
+  智能分组查看       pyw.exe prt2mayo.py "<文件>.prt" --semantic    -> 转换 + 语义装配树
   空间分组(旧)       pyw.exe prt2mayo.py "<文件>.prt" --grouped     -> 纯空间分块，fallback
-  右键转 STEP       pyw.exe prt2mayo.py "<文件>.prt" --convert-only                    -> STEP(AP214) 放到 prt 旁边
-  右键转 IGES       pyw.exe prt2mayo.py "<文件>.prt" --convert-only --to-iges          -> IGES 放到 prt 旁边
+  右键转 STEP       pyw.exe prt2mayo.py "<文件>.prt" --convert-only                    -> STEP(AP214) 放 prt 旁
+  右键转 IGES       pyw.exe prt2mayo.py "<文件>.prt" --convert-only --to-iges          -> IGES 放 prt 旁
   干跑             pyw.exe prt2mayo.py "<文件>.prt" --dry        -> 只打印缓存路径
-  自检             pyw.exe prt2mayo.py --doctor                   -> 打印依赖探测结果
+  自检             pyw.exe prt2mayo.py --doctor                   -> 依赖探测 + 能力矩阵
+
+输入支持：
+  .prt        需要转换后端（NX 官方导出器，或 config 里 convert_command 指向的外部转换器）
+  .stp/.step 直接查看 + 语义分组（完全不需要 NX）
+  .igs/.iges  .stl  .brp/.brep  直接查看 + 尽量分组
 
 稳定化设计：
   1. STEP 用 AP214 为主（保留颜色/属性）、AP203 兜底；IGES 用 igesexport
@@ -41,6 +48,72 @@ OCP_PY   = _CFG["ocp_python"]
 _HERE    = os.path.dirname(os.path.abspath(__file__))
 GROUPER  = os.path.join(_HERE, "group_step.py")       # 空间分组（旧，fallback）
 SEMANTIC = os.path.join(_HERE, "semantic_group.py")   # 语义分组（默认）
+
+# ---------------------------------------------------------------- 转换后端
+# 「没有 UG 也能用」的关键抽象：.prt -> STEP/IGES 不只有 NX 官方导出器一种后端。
+#   nx      —— NX 官方导出器（step214ug / iges）
+#   command —— 用户自备的外部转换器（CAD Exchanger / Datakit / 自建服务），
+#              由 convert_command 模板驱动：占位符 {in} {out} {fmt}
+#   none    —— 不转换；直接查看 / 分组已有 STEP/IGES/STL
+BACKEND     = (_CFG.get("convert_backend") or "auto").strip().lower()
+CONVERT_CMD = (_CFG.get("convert_command") or "").strip()
+CONVERT_TO  = int(_CFG.get("convert_timeout") or 600)
+# 这类已是中性格式：无需转换，可直接给 Mayo / 语义分组器。
+DIRECT_EXT  = (".stp", ".step", ".igs", ".iges", ".stl", ".brp", ".brep")
+
+
+def convert_backend():
+    """返回实际生效的后端：'nx' | 'command' | 'none'。与 prt_config.convert_mode 一致。"""
+    m = BACKEND
+    if m == "none":
+        return "none"
+    if m == "nx":
+        return "nx" if FORMATS.get("step", {}).get("chains") else "none"
+    if m == "command":
+        return "command" if CONVERT_CMD else "none"
+    # auto：NX 优先，其次外部命令
+    if FORMATS.get("step", {}).get("chains"):
+        return "nx"
+    if CONVERT_CMD:
+        return "command"
+    return "none"
+
+
+def _run_command_backend(fmt, prt, out):
+    """用 convert_command 模板调用外部转换器。
+
+    模板占位符：{in} 输入 prt、{out} 输出文件、{fmt} step|iges。
+    其余字面量原样传递（可含可执行文件路径、固定参数）。
+    """
+    import shlex
+    src = sanitize_input(prt)
+    template = CONVERT_CMD.replace("{in}", src).replace("{out}", out).replace("{fmt}", fmt)
+    args = shlex.split(template, posix=False)
+    if not args:
+        log("convert_command 为空，command 后端不可用")
+        return False
+    try:
+        log(f"外部转换器: {' '.join(args)}")
+        p = subprocess.run(args, capture_output=True, timeout=CONVERT_TO,
+                           creationflags=_NO_WINDOW)
+        so = (p.stdout or b"").decode("utf-8", "replace")
+        se = (p.stderr or b"").decode("utf-8", "replace")
+        if so.strip():
+            log("外部转换器 stdout: " + so[-500:].replace("\n", " | "))
+        if se.strip():
+            log("外部转换器 stderr: " + se[-500:].replace("\n", " | "))
+        ok = (p.returncode == 0 and os.path.exists(out)
+              and os.path.getsize(out) > 1024)
+        if ok:
+            log(f"外部转换完成 {os.path.getsize(out)} bytes -> {out}")
+        return ok
+    except subprocess.TimeoutExpired:
+        log(f"外部转换超时({CONVERT_TO}s): {prt}")
+    except FileNotFoundError as e:
+        log(f"外部转换器不存在: {e}（检查 convert_command）")
+    except Exception:
+        log("外部转换异常:\n" + traceback.format_exc())
+    return False
 
 # 格式注册表：每个格式一条或多条转换链（按顺序尝试）
 # chain = (tag, 转换器目录, exe, def, 输出扩展名)
@@ -284,10 +357,28 @@ def _run_chain(fmt, chain, prt, out):
 
 
 def get_output_for(prt, fmt):
-    """返回指定格式的成品路径（缓存优先）。失败返回 None。"""
-    if fmt not in FORMATS or not FORMATS[fmt]["chains"]:
-        log(f"没有可用的 {fmt.upper()} 转换链（nx_base 未配置？）")
+    """返回指定格式的成品路径（缓存优先）。失败返回 None。
+
+    按后端分派：
+      nx      ->  NX 官方导出器（AP214/AP203、IGES 兜底重试）
+      command ->  外部转换器（convert_command 模板）
+      none    ->  无法转换（调用方给出可读提示）
+    """
+    backend = convert_backend()
+    if backend == "none":
+        log(f"没有可用的转换后端（{fmt}）—— 可直接打开中性格式，或用 convert_command")
         return None
+
+    ext = ".step" if fmt == "step" else ".igs"
+    # command 后端：统一的路径与缓存
+    if backend == "command":
+        out = cache_path(prt, "ext", ext)
+        if _fresh(out, prt):
+            log("缓存命中: " + out)
+            return out
+        return out if _run_command_backend(fmt, prt, out) else None
+
+    # nx 后端：保持原有 AP214/AP203、IGES 兜底逻辑
     chains = FORMATS[fmt]["chains"]
     first = chains[0]
     out = cache_path(prt, first[0], first[4])
@@ -328,6 +419,29 @@ def deliver(prt, cache_file):
     except Exception:
         log("交付失败(目标目录?): " + target + "\n" + traceback.format_exc())
         return None
+
+
+# 最后一步「打开 Mayo」的返回码，供 main() 汇总（0=成功，3=缺 Mayo）。
+_last_open_rc = 0
+
+
+def _open_with_mayo(out, src=None):
+    """用 Mayo 打开成品。缺 Mayo 时给出可读提示并置 rc=3。
+
+    src 仅用于提示文案（原始输入名）。
+    """
+    global _last_open_rc
+    if not os.path.isfile(MAYO):
+        log("找不到 Mayo: " + str(MAYO))
+        alert("找不到 Mayo 看图程序。\n\n"
+              "请安装 Mayo，或在 config.json 填写 mayo 路径。\n\n"
+              "你也可以先用「转为 STEP」把文件转出来再自行打开。")
+        _last_open_rc = 3
+        return False
+    subprocess.Popen([MAYO, out])
+    log("已启动 Mayo: " + out)
+    _last_open_rc = 0
+    return True
 
 
 def _fresh(out, *deps):
@@ -511,7 +625,10 @@ def main():
     semantic = want_semantic and fmt == "step"   # 语义分组只吃 STEP
     if want_semantic and not semantic:
         log("IGES 输出，跳过语义分组（语义分组仅支持 STEP）")
+    # 输入分两拨：需要转换的 .prt，和已经能直接看的中性格式（无 NX 的用户走这条）
     prts = [a for a in argv if a.lower().endswith(".prt")]
+    directs = [a for a in argv
+               if any(a.lower().endswith(e) for e in DIRECT_EXT)]
 
     try:
         os.makedirs(CACHE, exist_ok=True)
@@ -528,25 +645,35 @@ def main():
                       + (f"  size={os.path.getsize(c)}" if os.path.isfile(c) else ""))
         return 0
 
-    if not prts:
-        alert("把 .prt 文件拖到本快捷方式上即可。\n\n"
-              "首次转换约需 1 分钟，之后走缓存秒开。")
+    # 无 NX 用户：直接把中性格式拖进来就能看 + 分组，这是「满足其他人需求」的关键路径。
+    if not prts and not directs:
+        lines = ["把文件拖到本快捷方式上即可。", ""]
+        lines.append("  .prt           需要 NX 或外部转换器（convert_command）")
+        lines.append("  .stp/.step     直接查看，可智能分组（无需 NX）")
+        lines.append("  .igs/.iges     直接查看（无需 NX）")
+        lines.append("  .stl/.brp/.brep 直接查看（无需 NX）")
+        alert("\n".join(lines))
         return 1
-
-    if not FORMATS.get(fmt, {}).get("chains"):
-        alert("未找到 NX 转换器。\n\n"
-              "请在 config.json 填写 nx_base（NX 安装根，需含 UGII 子目录），"
-              "或设置环境变量 PRT_PREVIEW_NX_BASE。\n\n"
-              "运行 prt2mayo.py --doctor 可查看探测结果。")
-        return 5
 
     rc_all = 0
     with Lock():
+        # 先处理需要转换的 .prt
         for prt in prts:
             if not os.path.isfile(prt):
                 log("文件不存在: " + prt)
                 alert("文件不存在：\n" + prt)
                 rc_all = 1
+                continue
+            if convert_backend() == "none":
+                alert("没有可用的转换后端。\n\n"
+                      f"{prt}\n\n"
+                      "本机未找到 NX，也没配置 convert_command。\n\n"
+                      "办法（任选）：\n"
+                      "  1 把 .stp/.igs 直接拖进来查看（无需 NX）\n"
+                      "  2 在 config.json 配置 convert_backend/convert_command\n"
+                      "     指向外部转换器（CAD Exchanger / Datakit 等）\n"
+                      "  3 运行 prt2mayo.py --doctor 看能力矩阵")
+                rc_all = 5
                 continue
             out = get_output_for(prt, fmt)
             if out is None:
@@ -576,15 +703,30 @@ def main():
                 deliver(prt, out)
                 log(f"静默转换完成[{fmt}]: {out}")
             else:
-                if not os.path.isfile(MAYO):
-                    log("找不到 Mayo: " + str(MAYO))
-                    alert("找不到 Mayo 看图程序。\n\n"
-                          "请安装 Mayo，或在 config.json 填写 mayo 路径。\n\n"
-                          "你也可以先用「转为 STEP」把文件转出来再自行打开。")
-                    rc_all = 3
-                    continue
-                subprocess.Popen([MAYO, out])
-                log("已启动 Mayo: " + out)
+                _open_with_mayo(out, prt)
+                if not rc_all:
+                    rc_all = _last_open_rc
+
+        # 再处理已有中性格式：直接查看 / 语义分组，纯只读，绝不要求 NX
+        for f in directs:
+            if not os.path.isfile(f):
+                log("文件不存在: " + f)
+                alert("文件不存在：\n" + f)
+                rc_all = 1
+                continue
+            out = f
+            if semantic and not convert_only:
+                sem = ensure_semantic(out)
+                if sem is not None:
+                    out = sem
+                else:
+                    log("语义分组失败，回退扁平文件")
+            if convert_only:
+                log(f"中性格式无需转换，直接交付: {out}")
+            else:
+                _open_with_mayo(out, f)
+                if not rc_all:
+                    rc_all = _last_open_rc
     return rc_all
 
 

@@ -63,6 +63,9 @@ def find_ocp_python():
 
 
 OCP = find_ocp_python()
+# CI lint job 没有 OCP 也不该把「缺少 OCP」当失败：设了此变量时，仅生成测试装配体
+# 一步降级为 SKIP（其余不依赖 OCP 的用例照常校验）。全量 job 会真装 OCP 跑完整链。
+ALLOW_NO_OCP = os.environ.get("PRT_PREVIEW_ALLOW_NO_OCP") == "1"
 WORK = tempfile.mkdtemp(prefix="prt_release_test_")
 
 
@@ -143,11 +146,16 @@ hr("准备测试样本")
 gen = os.path.join(ROOT, "gen_test_part.py")
 sample = os.path.join(WORK, "flange.stp")
 ok_gen = False
-if OCP:
+skip_sample = (not OCP) and ALLOW_NO_OCP
+if skip_sample:
+    print("  [SKIP] 生成测试装配体（本机无 OCP，且 PRT_PREVIEW_ALLOW_NO_OCP=1）")
+elif OCP:
     r = sh(OCP, gen, sample, "1")
     ok_gen = os.path.isfile(sample) and os.path.getsize(sample) > 1024
-check("生成测试装配体", ok_gen,
-      "OCP python 未找到 —— 后续用例跳过" if not OCP else "生成失败")
+    check("生成测试装配体", ok_gen,
+          "OCP python 未找到 —— 后续用例跳过" if not OCP else "生成失败")
+else:
+    check("生成测试装配体", False, "OCP python 未找到 —— 后续用例跳过")
 
 # ================================================================ B 尺度无关
 hr("B 尺度无关性")

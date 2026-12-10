@@ -1,9 +1,28 @@
-﻿__pycache__/
+# Python
+__pycache__/
 *.pyc
 *.pyo
 .venv/
+
+# 本机配置（含可能暴露路径/许可的 config.json），绝不提交
 config.json
+
+# 产物与缓存
 *.log
 *.stp
+*.step
 *.igs
-*.prt
+*.iges
+*.stl
+*.brp
+*.brep
+PRT-Preview.zip
+
+# 发布产物目录（zip 走 GitHub Releases，不进仓库）
+dist/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

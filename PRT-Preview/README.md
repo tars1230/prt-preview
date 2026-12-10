@@ -11,6 +11,23 @@
 >
 > 也有人这样搜：UG prt 查看器、不开 NX 打开 prt、prt 转 STEP、prt 转 IGES、NX prt viewer。
 
+> 没有 NX / UG 也能用：**.stp / .igs / .stl 直接拖进来就能看、能智能分组**，
+> 不需要任何商业软件（详见下文「没有 UG 怎么办」）。
+
+## 〇、能力矩阵（有没有 NX 影响三条能力里的哪条）
+
+| 你能拿到什么 | 右键/拖放 | 需要的组件 |
+|---|---|---|
+| `.stp` / `.igs` / `.stl` 文件 | ✅ 直接用 Mayo 看 + 智能分组 | 只要 Mayo +（分组需 OCP，可选） |
+| `.prt` 文件（本机装了 NX） | ✅ 转 STEP AP214 / IGES + 分组 | NX 官方导出器 |
+| `.prt` 文件（本机没有 NX） | ✅ 可配置外部转换器 | `convert_command` 指到 CAD Exchanger / Datakit / 自建服务 |
+| `.prt` 文件（没有 NX 也没外部转换器） | ⚠️ 只能看，不能转 | 先请对方把 `.prt` 导出成 `.stp` |
+
+> **查看 / 转换 / 分组三条能力互相独立，缺一条不是「装失败」。**
+> 跑 `python prt2mayo.py --doctor` 会打印三行能力矩阵，告诉你哪条能用、哪条为什么不能。
+
+---
+
 这份文档包含你需要的全部内容：**三步安装 → 日常使用 → 故障排查 → 原理速览**。看这一份就够。
 
 ---
@@ -147,17 +164,64 @@ install.ps1 -ForceOcp
   "license_server": "27000@localhost",
   "license_dir": "",
   "license_autostart": false,
-  "register_menu": true
+  "register_menu": true,
+
+  "convert_backend": "auto",
+  "convert_command": "",
+  "convert_timeout": 600
 }
 ```
 
 - **留空 = 自动探测**（注册表 → 常见安装位置 → PATH → NX 旁边的 `ocpenv`）
-- 也可以用环境变量覆盖：`PRT_PREVIEW_NX_BASE`、`PRT_PREVIEW_MAYO`、`PRT_PREVIEW_OCP_PYTHON`、`PRT_PREVIEW_CACHE_DIR`、`PRT_PREVIEW_LICENSE_SERVER`
+- 也可以用环境变量覆盖：`PRT_PREVIEW_NX_BASE`、`PRT_PREVIEW_MAYO`、`PRT_PREVIEW_OCP_PYTHON`、`PRT_PREVIEW_CACHE_DIR`、`PRT_PREVIEW_LICENSE_SERVER`、`PRT_PREVIEW_CONVERT_BACKEND`、`PRT_PREVIEW_CONVERT_COMMAND`、`PRT_PREVIEW_CONVERT_TIMEOUT`
 - `disable_ocp: true` 是明确「不要用 OCP」，和「探测不到」是两回事（探测不到还会继续找）
 
 > ⚠️ **`license_autostart` 默认关闭，不建议打开。** 它会在许可服务没响应时自动在本机拉起 `lmgrd`。
 > 同事机器通常连公司统一许可服务器，本机拉起一个可能**冲突**，反而搞坏签出。
 > 只有你确实用本地 `ugnx2.lic` 且确认没有其它 `lmgrd` 在跑时才开。
+
+---
+
+## 五·五、没有 UG 怎么办（其他人最常问的）
+
+**结论先行：没有 NX 也能用 80% 的功能，只有「把 `.prt` 转成中性格式」这一条做不到。**
+
+| 场景 | 怎么做 |
+|---|---|
+| 你手上是 `.stp` / `.igs` / `.stl` | **直接拖到本工具上** → 用 Mayo 看 + 智能分组，和 NX 用户一样的体验。这是最优先路径 |
+| 你手上是 `.prt`，但机器没装 NX | ① 让对方导出成 `.stp` 给你；② 或配 `convert_backend=command` 挂一个外部转换器（CAD Exchanger 云端账号、Autodesk APS、Datakit 等）；③ 或装 NX |
+| 你装了 NX，但版本不是 2.0 | 把 `config.json` 的 `nx_base` 指到你那个版本的安装根（含 `UGII` 子目录），导出器路径自动适配 |
+| 只想要轻量看图 | 装 Mayo（免费开源）即可，`--doctor` 里「查看」能力会亮 |
+| 想给 `.stp/.igs` 也加右键菜单 | `python reg_menu.py --include-step`（只加「查看/分组」，不抢默认打开方式） |
+
+**判断自己的机器是哪种能力：**
+
+```powershell
+python prt2mayo.py --doctor
+```
+
+会打印类似：
+
+```
+  查看  (Mayo)   : ✅   打开 .stp/.igs 预览
+  转换  (nx)     : ✅   .prt -> STEP/IGES
+  分组  (OCP)    : ✅   语义装配树
+```
+
+哪一行是 `❌`，按上表对应处理即可。
+
+### 转换后端（`config.json` 的 `convert_backend`）
+
+| 值 | 行为 |
+|---|---|
+| `auto`（默认） | 有 NX 用 NX 官方导出器；没有 NX 就用 `convert_command`；都没有 → 纯「查看/分组」模式 |
+| `nx` | 只用 NX 官方导出器（探测不到 NX 则视为不可转换） |
+| `command` | 只用 `convert_command` 指定的外部转换器 |
+| `none` | 明确不转换（只处理 `.stp/.igs/.stl` 等中性格式） |
+
+`convert_command` 是**命令模板**，三个占位符：`{in}` 输入 prt、`{out}` 输出文件、`{fmt}` `step`/`iges`。
+
+> 例：`"C:\CADExchanger\CADExchangerCLI.exe" -i "{in}" -e "{out}" -f STEP`
 
 ---
 

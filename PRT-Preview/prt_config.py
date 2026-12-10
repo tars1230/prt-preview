@@ -39,6 +39,16 @@ DEFAULTS = {
     # 显式关闭 OCP（安装时 --SkipOcp 置位）。
     # 与「探测不到」区分：探测不到可以继续自动找，关掉就是明确的「不要用」。
     "disable_ocp": False,
+    # 转换后端：
+    #   auto    —— 有 NX 用 NX，没有就用 convert_command，再没有就是 none
+    #   nx      —— 只认 NX 官方导出器
+    #   command —— 只用 convert_command（CAD Exchanger / Datakit / 自建服务等）
+    #   none    —— 完全不转换，只做「已有 STEP/IGES 的查看与分组」
+    "convert_backend": "auto",
+    # 外部转换器命令模板。占位符：{in} 输入 prt、{out} 输出文件、{fmt} step|iges
+    # 例："{exe}" -i "{in}" -e "{out}" -f STEP
+    "convert_command": "",
+    "convert_timeout": 600,
 }
 
 
@@ -367,6 +377,8 @@ def _apply_env_overrides(cfg):
         "cache_dir": ENV_PREFIX + "CACHE_DIR",
         "license_dir": ENV_PREFIX + "LICENSE_DIR",
         "license_server": ENV_PREFIX + "LICENSE_SERVER",
+        "convert_backend": ENV_PREFIX + "CONVERT_BACKEND",
+        "convert_command": ENV_PREFIX + "CONVERT_COMMAND",
     }
     for key, var in mapping.items():
         v = os.environ.get(var)
@@ -407,13 +419,60 @@ def load(explicit=None):
 
 
 # ------------------------------------------------------------------ 自检
+# ------------------------------------------------------------------ 能力矩阵
+# 三种能力互相独立，缺一种不等于「装失败」：
+#   view     —— 用 Mayo 打开（只依赖 mayo.exe 和一份能看的几何文件）
+#   convert  —— .prt -> STEP/IGES（依赖 NX 官方导出器，或用户自备的外部转换器）
+#   group    —— 语义装配树（依赖 OCP；缺了还能走纯空间分组，再不行看扁平）
+def convert_mode(cfg):
+    """返回 (mode, detail)。mode ∈ {'nx', 'command', 'none'}。
+
+    这是「没有 UG 也能用」的关键：nx 只是其中一种后端。
+    """
+    declared = (cfg.get("convert_backend") or "auto").strip().lower()
+    cmd = (cfg.get("convert_command") or "").strip()
+    nx = cfg.get("nx_base") or ""
+    nx_ok = bool(nx) and _is_dir(os.path.join(nx, "UGII"))
+
+    if declared == "none":
+        return "none", "已显式关闭转换（convert_backend=none）"
+    if declared == "nx":
+        return ("nx", nx) if nx_ok else ("none", "指定 nx 但未探测到 NX 安装根")
+    if declared == "command":
+        return ("command", cmd) if cmd else ("none", "指定 command 但 convert_command 为空")
+    # auto：NX 优先，其次外部命令
+    if nx_ok:
+        return "nx", nx
+    if cmd:
+        return "command", cmd
+    return "none", "未探测到 NX，也没有配置 convert_command"
+
+
+def capabilities(cfg=None):
+    """返回 {'view':bool, 'convert':bool, 'group':bool, 'mode':str, 'detail':str}。"""
+    cfg = cfg or load()
+    mode, detail = convert_mode(cfg)
+    return {
+        "view": _is_file(cfg.get("mayo")),
+        "convert": mode in ("nx", "command"),
+        "group": bool(cfg.get("ocp_python")) and _is_file(cfg.get("ocp_python")),
+        "mode": mode,
+        "detail": detail,
+    }
+
+
 def doctor(cfg=None):
     """逐项检查依赖，返回 [(项目, 是否就绪, 说明)]。"""
     cfg = cfg or load()
     rows = []
     nx = cfg.get("nx_base") or ""
+    mode, mode_detail = convert_mode(cfg)
+    rows.append(("转换后端", mode != "none",
+                 {"nx": "NX 官方导出器  " + nx,
+                  "command": "外部命令  " + (cfg.get("convert_command") or "")[:80],
+                  "none": "不可用（" + mode_detail + "）—— 只影响 .prt 输入"}[mode]))
     rows.append(("NX2 安装根", bool(nx) and _is_dir(os.path.join(nx, "UGII")),
-                 nx or "未探测到（需在 config.json 填 nx_base）"))
+                 nx or "未探测到（无 NX 时用 convert_command，或只处理已有 STEP）"))
     rows.append(("STEP 转换器 (AP214)",
                  bool(nx) and _is_dir(os.path.join(nx, "STEP214UG")),
                  os.path.join(nx, "STEP214UG") if nx else "缺 nx_base"))
@@ -441,6 +500,7 @@ def doctor(cfg=None):
     return rows
 
 
+
 def main():
     # --print-ocp：只输出探测到的 OCP 解释器路径，供安装脚本复用决策用。
     # 单独输出，不掺日志，避免 PowerShell 侧解析歧义。
@@ -448,8 +508,15 @@ def main():
         cfg = load()
         print(cfg.get("ocp_python") or "")
         return 0
+    # --print-mode：机器可读的转换后端（nx|command|none），供 install.ps1 决定菜单。
+    if "--print-mode" in sys.argv:
+        cfg = load()
+        print(convert_mode(cfg)[0])
+        return 0
 
     cfg = load()
+    caps = capabilities(cfg)
+
     print("PRT-Preview 配置自检")
     print("=" * 58)
     print(f"配置文件: {cfg['config_path'] or '(未找到，使用自动探测)'}")
@@ -459,12 +526,22 @@ def main():
     for name, ready, detail in doctor(cfg):
         flag = "OK  " if ready else "缺失"
         print(f"  [{flag}] {name:<22} {detail}")
-        if name in ("NX2 安装根", "Mayo 看图程序") and not ready:
+        if name == "Mayo 看图程序" and not ready:
             ok = False
-    if not (cfg.get("ocp_python") or ""):
-        print("  [提示] 未装 OCP：智能分组不可用，但「转 STEP/IGES」与「用 Mayo 查看」正常")
+    print("-" * 58)
+    print("能力矩阵（互相独立，缺一项不等于装失败）")
+    print(f"  查看  (Mayo)   : {'✅' if caps['view'] else '❌'}  打开 .stp/.igs 预览")
+    print(f"  转换  ({caps['mode']:>7}): {'✅' if caps['convert'] else '❌'}  .prt -> STEP/IGES")
+    print(f"  分组  (OCP)    : {'✅' if caps['group'] else '❌'}  语义装配树（缺时退化为空间/扁平）")
     print("=" * 58)
-    print("结论:", "核心依赖齐备" if ok else "核心依赖缺失，见 README「安装」")
+    if caps["convert"]:
+        print("结论: 完整模式（可转 .prt，也可直接看 STEP/IGES）")
+    elif caps["view"]:
+        print("结论: 仅查看模式 —— 可直接打开 .stp/.igs/.stl；") 
+        print("      要看 .prt 请配置 convert_backend=command 指向外部转换器，")
+        print("      或在 config.json 填 nx_base（见 README『没有 NX 怎么办』）")
+    else:
+        print("结论: 依赖缺失 —— 至少需要 Mayo；转换需要 NX 或 convert_command")
     return 0 if ok else 1
 
 

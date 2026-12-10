@@ -1,0 +1,24 @@
+# 文本按仓库语义统一换行；避免 CRLF/LF 混用导致 diff 噪音
+* text=auto
+
+# Python / 批处理 / 文档：LF
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# PowerShell 必须 CRLF + UTF-8 BOM：
+#   · Windows PowerShell 5.1 读无 BOM 的 UTF-8 会把中文当 ANSI（乱码 → 语法错）
+#   · CRLF 是 Windows PowerShell 的默认预期，避免 git 检出成 LF 后执行异常
+# BOM 由 make_release.py 的 _ensure_bom 保证；这里固定 eol，防 git 改掉换行
+*.ps1 text eol=crlf
+
+# 二进制 / 归档
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.exe binary
+*.dll binary

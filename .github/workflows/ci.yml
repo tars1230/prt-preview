@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  # ------------------------------------------------ lint：不装 OCP，秒级
+  # 注意：semantic_group / group_step 顶层就 import OCP，没有 OCP 时不能 import，
+  # 所以这里只校验纯 Python（无 OCP 依赖）子集，OCP 相关留给 full job。
+  lint:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: 编译检查包内全部 .py
+        working-directory: PRT-Preview
+        run: |
+          python -m py_compile prt2mayo.py prt_config.py semantic_group.py group_step.py reg_menu.py gen_test_part.py tests\test_release.py
+      - name: 纯 Python 模块导入链（不含 OCP）
+        working-directory: PRT-Preview
+        run: python -c "import prt_config, prt2mayo, reg_menu; print('import ok')"
+      - name: 发布回归测试（免 OCP 模式）
+        working-directory: PRT-Preview
+        env:
+          PRT_PREVIEW_ALLOW_NO_OCP: "1"
+          PYTHONUTF8: "1"
+        run: python tests\test_release.py
+
+  # ------------------------------------------------ 全量：装 OCP 跑真分组
+  full:
+    runs-on: windows-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 cadquery-ocp
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "cadquery-ocp>=8.0,<9.0" numpy
+      - name: 配置自检（能力矩阵）
+        working-directory: PRT-Preview
+        run: python prt_config.py
+      - name: 发布回归测试（全量，含真实分组）
+        working-directory: PRT-Preview
+        env:
+          PYTHONUTF8: "1"
+        run: python tests\test_release.py
+
+  # ------------------------------------------------ 发布：tag v* 触发
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    needs: full
+    steps:
+      - uses: actions/checkout@v4
+      - name: 打 zip（PRT-Preview/ 即唯一发布源）
+        shell: pwsh
+        run: |
+          Compress-Archive -Path PRT-Preview -DestinationPath PRT-Preview.zip -Force
+          Get-Item PRT-Preview.zip | Select-Object Length,Name
+      - name: 上传 zip 到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: PRT-Preview.zip
+          generate_release_notes: true
+          draft: true

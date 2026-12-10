@@ -60,20 +60,16 @@ def _mayo_icon(cfg):
     return (m + ",0") if m else ""
 
 
-def build_verbs(cfg, python_exe=None):
+def build_verbs(cfg, python_exe=None, caps=None):
+    """按能力矩阵生成右键动词。
+
+    caps = prt_config.capabilities() dict。缺省时自动取。
+    转换类只有「能转」才注册；查看/分组始终注册。
+    """
+    caps = caps or prt_config.capabilities(cfg)
     pyw = python_exe or _pythonw()
     icon = _mayo_icon(cfg)
-    return {
-        "Prt2Step": {
-            "label": "转为 STEP (AP214)",
-            "icon": icon,
-            "cmd": f'"{pyw}" "{SCRIPT}" "%1" --convert-only',
-        },
-        "Prt2Iges": {
-            "label": "转为 IGES (老CAM兼容)",
-            "icon": icon,
-            "cmd": f'"{pyw}" "{SCRIPT}" "%1" --convert-only --to-iges',
-        },
+    verbs = {
         "PrtMayoView": {
             "label": "用 Mayo 查看",
             "icon": icon,
@@ -85,18 +81,63 @@ def build_verbs(cfg, python_exe=None):
             "cmd": f'"{pyw}" "{SCRIPT}" "%1" --semantic',
         },
     }
+    if caps.get("convert"):
+        verbs.update({
+            "Prt2Step": {
+                "label": "转为 STEP (AP214)",
+                "icon": icon,
+                "cmd": f'"{pyw}" "{SCRIPT}" "%1" --convert-only',
+            },
+            "Prt2Iges": {
+                "label": "转为 IGES (老CAM兼容)",
+                "icon": icon,
+                "cmd": f'"{pyw}" "{SCRIPT}" "%1" --convert-only --to-iges',
+            },
+        })
+    return verbs
 
 
-def register(verbs):
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, KEY) as root:
+# 中性格式的附加右键（不抢默认打开方式，只加菜单项）。
+# 没装 NX 的人也能用：把 .stp/.igs 拖进来直接组语义树。
+def build_step_verbs(python_exe=None):
+    pyw = python_exe or _pythonw()
+    return {
+        "PrtStepGroupedView": {
+            "label": "PRT-Preview 智能分组查看",
+            "icon": "",
+            "cmd": f'"{pyw}" "{SCRIPT}" "%1" --semantic',
+        },
+        "PrtStepView": {
+            "label": "PRT-Preview 用 Mayo 查看",
+            "icon": "",
+            "cmd": f'"{pyw}" "{SCRIPT}" "%1"',
+        },
+    }
+
+
+STEP_SHELL_KEYS = [
+    r"Software\Classes\SystemFileAssociations\.stp\shell",
+    r"Software\Classes\SystemFileAssociations\.step\shell",
+    r"Software\Classes\SystemFileAssociations\.igs\shell",
+    r"Software\Classes\SystemFileAssociations\.iges\shell",
+    r"Software\Classes\SystemFileAssociations\.stl\shell",
+]
+
+
+def register_under(root_key, verbs):
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, root_key) as root:
         for name, v in verbs.items():
             k = winreg.CreateKey(root, name)
-            winreg.SetValueEx(k, None, 0, winreg.REG_SZ, v["label"])  # 默认值=菜单文字
+            winreg.SetValueEx(k, None, 0, winreg.REG_SZ, v["label"])
             if v["icon"]:
                 winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, v["icon"])
             with winreg.CreateKey(k, "command") as c:
                 winreg.SetValueEx(c, None, 0, winreg.REG_SZ, v["cmd"])
-            print("registered:", name, "->", v["cmd"])
+            print("registered:", root_key + "\\" + name)
+
+
+def register(verbs):
+    register_under(KEY, verbs)
 
 
 def unregister(verbs):
@@ -146,26 +187,70 @@ def main():
         if i + 1 < len(args):
             python_exe = args[i + 1]
 
-    verbs = build_verbs(cfg, python_exe)
+    include_step = any(a.lower() in ("--include-step", "/include-step") for a in args)
+
+    caps = prt_config.capabilities(cfg)
+    verbs = build_verbs(cfg, python_exe, caps)
 
     if mode in ("--uninstall", "/uninstall", "-u"):
         unregister(verbs)
+        # 一并清掉中性格式的附加菜单（若存在）
+        for sk in STEP_SHELL_KEYS:
+            _unregister_under(sk, build_step_verbs(python_exe))
         return 0
     if mode in ("--show", "/show"):
         show()
+        print("--- 中性格式(.stp/.igs/.stl)附加菜单 ---")
+        for sk in STEP_SHELL_KEYS:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sk) as root:
+                    i = 0
+                    while True:
+                        try:
+                            sub = winreg.EnumKey(root, i); i += 1
+                        except OSError:
+                            break
+                        print(" ", sk.split(chr(92))[-1], "/", sub)
+            except FileNotFoundError:
+                pass
         return 0
 
+    backend = caps.get("mode") or "none"
     print("PRT-Preview 右键菜单注册")
     print("=" * 58)
     print("脚本  :", SCRIPT)
     print("解释器:", python_exe or _pythonw())
-    print("Mayo  :", cfg.get("mayo") or "(未找到 —— 仅转 STEP/IGES 可用)")
+    print("Mayo  :", cfg.get("mayo") or "(未找到 —— 查看不可用)")
+    print("后端  :", backend, "——", caps.get("detail") or "")
     print("=" * 58)
     register(verbs)
+    if include_step:
+        for sk in STEP_SHELL_KEYS:
+            register_under(sk, build_step_verbs(python_exe))
+        print("  (已同时注册 .stp/.step/.igs/.iges/.stl 的附加菜单，不抢默认打开方式)")
     print("=" * 58)
     show()
     print("提示：资源管理器需重启或按 F5 才能看到新菜单。")
     return 0
+
+
+def _unregister_under(root_key, verbs):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root_key, 0,
+                            winreg.KEY_ALL_ACCESS) as root:
+            for name in verbs:
+                try:
+                    winreg.DeleteKey(root, name + r"\command")
+                except OSError:
+                    pass
+                try:
+                    winreg.DeleteKey(root, name)
+                    print("removed:", root_key.split(chr(92))[-1] + "\\" + name)
+                except OSError:
+                    print("not found:", root_key.split(chr(92))[-1] + "\\" + name)
+    except FileNotFoundError:
+        print("nothing to remove under", root_key.split(chr(92))[-1])
+
 
 
 if __name__ == "__main__":

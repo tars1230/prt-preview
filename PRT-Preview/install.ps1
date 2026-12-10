@@ -23,7 +23,10 @@ param(
     [string]$LicenseServer = "",
     [switch]$SkipOcp,
     [switch]$SkipMenu,
-    [switch]$ForceOcp
+    [switch]$ForceOcp,
+    [switch]$IncludeStep,
+    [string]$ConvertBackend = "",
+    [string]$ConvertCommand = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -206,6 +209,9 @@ $cfg = [ordered]@{
     license_dir        = ""
     license_autostart  = $false
     register_menu      = $(-not $SkipMenu)
+    convert_backend    = $(if ($ConvertBackend) { $ConvertBackend } else { "auto" })
+    convert_command    = $ConvertCommand
+    convert_timeout    = 600
 }
 $cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $cfgPath -Encoding UTF8
 Write-Host "      $cfgPath" -ForegroundColor Gray
@@ -226,7 +232,9 @@ if (-not $SkipMenu) {
     if (-not (Test-Path $regPyw)) { $regPyw = $regPy }
     Push-Location $InstallDir
     try {
-        & $regPy (Join-Path $InstallDir "reg_menu.py") --python $regPyw
+        $menuArgs = @("--python", $regPyw)
+        if ($IncludeStep) { $menuArgs += "--include-step" }
+        & $regPy (Join-Path $InstallDir "reg_menu.py") @menuArgs
     } finally {
         Pop-Location
     }
@@ -256,7 +264,9 @@ Write-Host "配置文件 : $cfgPath"
 Write-Host "查看器   : $(Join-Path $InstallDir 'prt-preview.bat')"
 Write-Host ""
 Write-Host "下一步：" -ForegroundColor Cyan
-Write-Host "  1) 若自检显示缺 nx_base，编辑 config.json 填入 NX 安装根"
-Write-Host "  2) 重启资源管理器（或按 F5）即可在 .prt 上右键看到菜单"
-Write-Host "  3) 卸载：powershell -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
+Write-Host "  1) 看上面自检的三行能力矩阵（查看 / 转换 / 分组），哪行是 ❌ 按 README「没有 UG 怎么办」处理"
+Write-Host "  2) 没装 NX：直接拖 .stp/.igs 就能用；要转 .prt 就在 config.json 配 convert_backend/convert_command"
+Write-Host "  3) 想给 .stp/.igs/.stl 也加右键菜单：重跑 install.ps1 -IncludeStep（不抢默认打开方式）"
+Write-Host "  4) 重启资源管理器（或按 F5）即可在文件上右键看到菜单"
+Write-Host "  5) 卸载：powershell -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
 Write-Host ""

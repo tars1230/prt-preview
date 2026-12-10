@@ -26,5 +26,14 @@
   "_license_autostart": "许可服务不可用时是否自动拉起 lmgrd。默认关闭 —— 擅自拉起可能与公司正式许可服务器冲突。仅在本机确实用本地许可时开启。",
 
   "register_menu": true,
-  "_register_menu": "安装脚本是否注册 .prt 右键菜单。"
+  "_register_menu": "安装脚本是否注册右键菜单。true=注册（有 NX 全功能；无 NX 时自动只注册「查看/分组」项）。用 install.ps1 -SkipMenu 关闭。",
+
+  "convert_backend": "auto",
+  "_convert_backend": "转换后端：auto 自动选（有 NX 用 NX，否则用下方的 convert_command）；nx 只用 NX；command 只用外部转换器；none 完全不转换（只处理 .stp/.igs 等）。这是『没有 UG 也能用』的关键开关。",
+
+  "convert_command": "",
+  "_convert_command": "外部转换器命令模板（convert_backend=command 时生效）。占位符：{in}=输入 prt、{out}=输出文件、{fmt}=step|iges。例：\"C:\\\\CADExchanger\\\\CADExchangerCLI.exe\" -i \"{in}\" -e \"{out}\" -f STEP。也可以是 PowerShell/批处理或自建转换服务。",
+
+  "convert_timeout": 600,
+  "_convert_timeout": "外部转换器超时秒数。"
 }
