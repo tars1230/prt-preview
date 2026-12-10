@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
   release:
@@ -73,9 +74,9 @@ jobs:
         run: |
           Compress-Archive -Path PRT-Preview -DestinationPath PRT-Preview.zip -Force
           Get-Item PRT-Preview.zip | Select-Object Length,Name
-      - name: 上传 zip 到 GitHub Release
+      - name: 上传 zip 到 GitHub Release（带场景关键词文案）
         uses: softprops/action-gh-release@v2
         with:
           files: PRT-Preview.zip
-          generate_release_notes: true
-          draft: true
+          body_path: RELEASE_NOTES.md
+          draft: false
