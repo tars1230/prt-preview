@@ -53,9 +53,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install "cadquery-ocp>=8.0,<9.0" numpy
-      - name: 配置自检（能力矩阵）
+      - name: 检查 OCP 分组能力
         working-directory: PRT-Preview
-        run: python prt_config.py
+        env:
+          PYTHONUTF8: "1"
+        run: >-
+          python -c "from prt_config import capabilities;
+          raise SystemExit(0 if capabilities()['group'] else 'OCP grouping unavailable')"
       - name: 发布回归测试（全量，含真实分组）
         working-directory: PRT-Preview
         env:
